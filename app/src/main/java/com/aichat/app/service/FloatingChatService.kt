@@ -17,8 +17,10 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.aichat.app.data.repository.ChatRepository
 import com.aichat.app.data.repository.ConversationRepository
 import com.aichat.app.domain.model.ApiConfig
@@ -56,6 +58,7 @@ class FloatingChatService : Service() {
     private var isExpanded = false
     private var isSending = false
     private var apiConfig: ApiConfig? = null
+    private var providers: List<ApiConfig> = emptyList()
     private var messages: List<ChatMessage> = emptyList()
     private var currentConversationId: String? = null
     private var currentConversationCreatedAt: Long? = null
@@ -153,6 +156,8 @@ class FloatingChatService : Service() {
                 setTextColor(0xFF111827.toInt())
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(0, dp(6), dp(8), dp(6))
+                setOnClickListener { showProviderMenu() }
             }
             val minimize = ImageButton(context).apply {
                 setImageResource(android.R.drawable.arrow_down_float)
@@ -216,8 +221,55 @@ class FloatingChatService : Service() {
         serviceScope.launch {
             chatRepository.apiConfig.collectLatest { config ->
                 apiConfig = config
-                titleView.text = config?.name?.ifBlank { config.model } ?: "未配置模型"
+                updateTitle()
             }
+        }
+        serviceScope.launch {
+            chatRepository.providers.collectLatest { providerList ->
+                providers = providerList
+                updateTitle()
+            }
+        }
+    }
+
+    private fun updateTitle() {
+        val config = apiConfig
+        titleView.text = if (config == null) {
+            "未配置模型"
+        } else {
+            "${config.name.ifBlank { config.model }} ▾"
+        }
+    }
+
+    private fun showProviderMenu() {
+        if (providers.isEmpty()) {
+            Toast.makeText(this, "请先回到主应用添加模型", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val activeId = apiConfig?.id
+        PopupMenu(this, titleView).apply {
+            providers.forEachIndexed { index, provider ->
+                val label = buildString {
+                    if (provider.id == activeId) append("✓ ")
+                    append(provider.name.ifBlank { "未命名" })
+                    append(" · ")
+                    append(provider.model)
+                }
+                menu.add(0, index, index, label)
+            }
+            setOnMenuItemClickListener { item ->
+                val provider = providers.getOrNull(item.itemId) ?: return@setOnMenuItemClickListener true
+                if (provider.id != activeId && !isSending) {
+                    serviceScope.launch {
+                        chatRepository.setActiveProvider(provider.id)
+                    }
+                } else if (isSending) {
+                    Toast.makeText(this@FloatingChatService, "回复生成中，稍后再切换", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+            show()
         }
     }
 
