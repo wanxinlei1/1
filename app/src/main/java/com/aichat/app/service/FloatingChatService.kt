@@ -94,6 +94,7 @@ class FloatingChatService : Service() {
     private var pendingScreenshotUri: String? = null
     private var currentConversationId: String? = null
     private var currentConversationCreatedAt: Long? = null
+    private var isScreenshotForeground = false
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -444,6 +445,14 @@ class FloatingChatService : Service() {
 
     private fun requestScreenshot() {
         if (isCapturingScreenshot) return
+        val projection = mediaProjection
+        if (projection != null) {
+            isCapturingScreenshot = true
+            screenshotButton.isEnabled = false
+            captureWithProjection(projection)
+            return
+        }
+
         isCapturingScreenshot = true
         screenshotButton.isEnabled = false
         Toast.makeText(this, "请授权截取屏幕", Toast.LENGTH_SHORT).show()
@@ -462,14 +471,25 @@ class FloatingChatService : Service() {
         mediaProjection = projection
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                releaseProjection()
+                mediaProjection = null
+                releaseCaptureResources()
+                stopForegroundCompat()
+                isScreenshotForeground = false
+                if (isCapturingScreenshot) {
+                    finishScreenshotCapture("截图授权已结束")
+                }
             }
         }, Handler(Looper.getMainLooper()))
+        captureWithProjection(projection)
+    }
 
+    private fun captureWithProjection(projection: MediaProjection) {
+        startScreenshotForeground()
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels
         val height = metrics.heightPixels
         val density = metrics.densityDpi
+        releaseCaptureResources()
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
 
         var captured = false
@@ -539,12 +559,12 @@ class FloatingChatService : Service() {
         rootView.visibility = View.VISIBLE
         isCapturingScreenshot = false
         if (::screenshotButton.isInitialized) screenshotButton.isEnabled = true
-        releaseProjection()
-        stopForegroundCompat()
+        releaseCaptureResources()
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun startScreenshotForeground() {
+        if (isScreenshotForeground) return
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -570,25 +590,33 @@ class FloatingChatService : Service() {
         } else {
             startForeground(SCREENSHOT_NOTIFICATION_ID, notification)
         }
+        isScreenshotForeground = true
     }
 
     private fun stopForegroundCompat() {
+        if (!isScreenshotForeground) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
+        isScreenshotForeground = false
     }
 
-    private fun releaseProjection() {
+    private fun releaseCaptureResources() {
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
         imageReader = null
+    }
+
+    private fun releaseProjection() {
+        releaseCaptureResources()
         val projection = mediaProjection
         mediaProjection = null
         projection?.stop()
+        stopForegroundCompat()
     }
 
     private fun autoSave(config: ApiConfig) {
