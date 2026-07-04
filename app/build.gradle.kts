@@ -44,10 +44,17 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"
     }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("create") && name.endsWith("ApkListingFileRedirect")) {
+        enabled = false
     }
 }
 

@@ -1,6 +1,10 @@
 package com.aichat.app.ui.screens.chat
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings as AndroidSettings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +77,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.rememberAsyncImagePainter
 import com.aichat.app.domain.model.ApiConfig
 import com.aichat.app.domain.model.ChatMessage
+import com.aichat.app.service.FloatingChatService
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +90,7 @@ fun ChatScreen(
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     var providerMenuExpanded by remember { mutableStateOf(false) }
 
@@ -95,6 +103,12 @@ fun ChatScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let { viewModel.setSelectedImage(it.toString()) }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        startFloatingChat(context)
     }
 
     LaunchedEffect(uiState.messages.size) {
@@ -200,6 +214,23 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (AndroidSettings.canDrawOverlays(context)) {
+                                startFloatingChat(context)
+                            } else {
+                                Toast.makeText(context, "请允许显示在其他应用上层", Toast.LENGTH_SHORT).show()
+                                overlayPermissionLauncher.launch(
+                                    Intent(
+                                        AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.OpenInNew, "悬浮窗对话", tint = cs.onSurfaceVariant)
+                    }
                     IconButton(onClick = viewModel::startNewConversation) {
                         Icon(Icons.Default.NoteAdd, "新对话", tint = cs.onSurfaceVariant)
                     }
@@ -316,6 +347,11 @@ fun ChatScreen(
             )
         }
     }
+}
+
+private fun startFloatingChat(context: Context) {
+    if (!AndroidSettings.canDrawOverlays(context)) return
+    context.startService(Intent(context, FloatingChatService::class.java))
 }
 
 @Composable
