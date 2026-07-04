@@ -1,11 +1,23 @@
 package com.aichat.app.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,6 +33,9 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import com.aichat.app.MainActivity
+import com.aichat.app.R
 import com.aichat.app.data.repository.ChatRepository
 import com.aichat.app.data.repository.ConversationRepository
 import com.aichat.app.domain.model.ApiConfig
@@ -34,11 +49,24 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class FloatingChatService : Service() {
+
+    companion object {
+        const val ACTION_REQUEST_SCREENSHOT_PERMISSION = "com.aichat.app.action.REQUEST_SCREENSHOT_PERMISSION"
+        const val ACTION_SCREENSHOT_PERMISSION_RESULT = "com.aichat.app.action.SCREENSHOT_PERMISSION_RESULT"
+        const val ACTION_SCREENSHOT_PERMISSION_DENIED = "com.aichat.app.action.SCREENSHOT_PERMISSION_DENIED"
+        const val EXTRA_RESULT_CODE = "extra_result_code"
+        const val EXTRA_RESULT_DATA = "extra_result_data"
+
+        private const val SCREENSHOT_NOTIFICATION_ID = 42
+        private const val SCREENSHOT_CHANNEL_ID = "floating_chat_screenshot"
+    }
 
     @Inject lateinit var chatRepository: ChatRepository
     @Inject lateinit var conversationRepository: ConversationRepository
@@ -53,15 +81,22 @@ class FloatingChatService : Service() {
     private lateinit var scrollView: ScrollView
     private lateinit var inputView: EditText
     private lateinit var sendButton: ImageButton
+    private lateinit var screenshotButton: ImageButton
+    private lateinit var screenshotPreviewView: TextView
     private lateinit var titleView: TextView
 
     private var isExpanded = false
     private var isSending = false
+    private var isCapturingScreenshot = false
     private var apiConfig: ApiConfig? = null
     private var providers: List<ApiConfig> = emptyList()
     private var messages: List<ChatMessage> = emptyList()
+    private var pendingScreenshotUri: String? = null
     private var currentConversationId: String? = null
     private var currentConversationCreatedAt: Long? = null
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -76,6 +111,27 @@ class FloatingChatService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_SCREENSHOT_PERMISSION_RESULT -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (data != null) {
+                    captureScreen(resultCode, data)
+                } else {
+                    finishScreenshotCapture("截图授权数据无效")
+                }
+                return START_STICKY
+            }
+            ACTION_SCREENSHOT_PERMISSION_DENIED -> {
+                finishScreenshotCapture("已取消截图授权")
+                return START_STICKY
+            }
+        }
         if (::rootView.isInitialized) {
             expand()
         }
@@ -89,6 +145,7 @@ class FloatingChatService : Service() {
         if (::rootView.isInitialized) {
             runCatching { windowManager.removeView(rootView) }
         }
+        releaseProjection()
         super.onDestroy()
     }
 
@@ -195,6 +252,25 @@ class FloatingChatService : Service() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(10))
             }
+            screenshotPreviewView = TextView(context).apply {
+                text = "已附加截图，点此移除"
+                textSize = 12f
+                visibility = View.GONE
+                setTextColor(0xFF4F46E5.toInt())
+                setPadding(dp(12), dp(6), dp(12), dp(2))
+                setOnClickListener {
+                    pendingScreenshotUri = null
+                    updateScreenshotPreview()
+                }
+            }
+            addView(screenshotPreviewView)
+
+            screenshotButton = ImageButton(context).apply {
+                setImageResource(android.R.drawable.ic_menu_camera)
+                setBackgroundColor(Color.TRANSPARENT)
+                setColorFilter(0xFF4B5563.toInt())
+                setOnClickListener { requestScreenshot() }
+            }
             inputView = EditText(context).apply {
                 hint = "输入消息..."
                 textSize = 14f
@@ -211,6 +287,7 @@ class FloatingChatService : Service() {
                 setColorFilter(0xFF4F46E5.toInt())
                 setOnClickListener { sendMessage() }
             }
+            inputRow.addView(screenshotButton, LinearLayout.LayoutParams(dp(40), dp(44)))
             inputRow.addView(inputView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             inputRow.addView(sendButton, LinearLayout.LayoutParams(dp(44), dp(44)))
             addView(inputRow)
@@ -275,7 +352,8 @@ class FloatingChatService : Service() {
 
     private fun sendMessage() {
         val text = inputView.text.toString().trim()
-        if (text.isBlank() || isSending) return
+        val imageUri = pendingScreenshotUri
+        if ((text.isBlank() && imageUri == null) || isSending) return
 
         val config = apiConfig
         if (config == null) {
@@ -286,7 +364,13 @@ class FloatingChatService : Service() {
         isSending = true
         inputView.setText("")
         sendButton.isEnabled = false
-        val userMessage = ChatMessage(content = text, isUser = true)
+        val userMessage = ChatMessage(
+            content = text.ifBlank { "请分析这张截图" },
+            isUser = true,
+            imageUri = imageUri
+        )
+        pendingScreenshotUri = null
+        updateScreenshotPreview()
         messages = messages + userMessage
         renderMessages(showLoading = true)
 
@@ -356,6 +440,155 @@ class FloatingChatService : Service() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+    }
+
+    private fun requestScreenshot() {
+        if (isCapturingScreenshot) return
+        isCapturingScreenshot = true
+        screenshotButton.isEnabled = false
+        Toast.makeText(this, "请授权截取屏幕", Toast.LENGTH_SHORT).show()
+        startActivity(
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_REQUEST_SCREENSHOT_PERMISSION
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+
+    private fun captureScreen(resultCode: Int, data: Intent) {
+        startScreenshotForeground()
+        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = projectionManager.getMediaProjection(resultCode, data)
+        mediaProjection = projection
+        projection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                releaseProjection()
+            }
+        }, Handler(Looper.getMainLooper()))
+
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+
+        var captured = false
+        imageReader?.setOnImageAvailableListener({ reader ->
+            if (captured) return@setOnImageAvailableListener
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            captured = true
+            serviceScope.launch {
+                val uri = withContext(Dispatchers.IO) {
+                    image.use { acquiredImage ->
+                        val plane = acquiredImage.planes.first()
+                        val buffer = plane.buffer
+                        val pixelStride = plane.pixelStride
+                        val rowStride = plane.rowStride
+                        val rowPadding = rowStride - pixelStride * width
+                        val bitmap = Bitmap.createBitmap(
+                            width + rowPadding / pixelStride,
+                            height,
+                            Bitmap.Config.ARGB_8888
+                        )
+                        bitmap.copyPixelsFromBuffer(buffer)
+                        val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
+                        bitmap.recycle()
+                        saveScreenshot(cropped)
+                    }
+                }
+                pendingScreenshotUri = uri
+                updateScreenshotPreview()
+                finishScreenshotCapture("截图已附加")
+            }
+        }, Handler(Looper.getMainLooper()))
+
+        rootView.visibility = View.INVISIBLE
+        Handler(Looper.getMainLooper()).postDelayed({
+            virtualDisplay = projection.createVirtualDisplay(
+                "NexusChatScreenshot",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                null
+            )
+        }, 250)
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!captured) finishScreenshotCapture("截图失败，请重试")
+        }, 3000)
+    }
+
+    private fun saveScreenshot(bitmap: Bitmap): String {
+        val dir = File(cacheDir, "screenshots").also { it.mkdirs() }
+        val file = File(dir, "screenshot-${System.currentTimeMillis()}.jpg")
+        FileOutputStream(file).use { output ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)
+        }
+        bitmap.recycle()
+        return Uri.fromFile(file).toString()
+    }
+
+    private fun updateScreenshotPreview() {
+        screenshotPreviewView.visibility = if (pendingScreenshotUri == null) View.GONE else View.VISIBLE
+    }
+
+    private fun finishScreenshotCapture(message: String) {
+        rootView.visibility = View.VISIBLE
+        isCapturingScreenshot = false
+        if (::screenshotButton.isInitialized) screenshotButton.isEnabled = true
+        releaseProjection()
+        stopForegroundCompat()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun startScreenshotForeground() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    SCREENSHOT_CHANNEL_ID,
+                    "悬浮窗截图",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+        val notification = NotificationCompat.Builder(this, SCREENSHOT_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("NexusChat 正在截图")
+            .setContentText("用于把当前屏幕附加到悬浮窗对话")
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                SCREENSHOT_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(SCREENSHOT_NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+    }
+
+    private fun releaseProjection() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        val projection = mediaProjection
+        mediaProjection = null
+        projection?.stop()
     }
 
     private fun autoSave(config: ApiConfig) {
