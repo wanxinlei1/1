@@ -36,7 +36,8 @@ data class SettingsUiState(
     val validationResult: ValidationResult? = null,
     val isValidationInProgress: Boolean = false,
     val keyFormatHint: String? = null,
-    val endpointFormatHint: String? = null
+    val endpointFormatHint: String? = null,
+    val rootSilentScreenshotEnabled: Boolean = false
 )
 
 @HiltViewModel
@@ -53,10 +54,15 @@ class SettingsViewModel @Inject constructor(
 
     private fun loadProviders() {
         viewModelScope.launch {
-            combine(repository.providers, repository.apiConfig) { providers, activeConfig ->
+            combine(
+                repository.providers,
+                repository.apiConfig,
+                repository.rootSilentScreenshotEnabled
+            ) { providers, activeConfig, rootSilentScreenshotEnabled ->
                 _uiState.value = _uiState.value.copy(
                     providers = providers,
-                    activeProviderId = activeConfig?.id
+                    activeProviderId = activeConfig?.id,
+                    rootSilentScreenshotEnabled = rootSilentScreenshotEnabled
                 )
             }.collect { }
         }
@@ -289,6 +295,12 @@ class SettingsViewModel @Inject constructor(
     fun setActiveProvider(id: String) {
         viewModelScope.launch {
             repository.setActiveProvider(id)
+        }
+    }
+
+    fun setRootSilentScreenshotEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setRootSilentScreenshotEnabled(enabled)
         }
     }
 

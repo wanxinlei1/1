@@ -54,6 +54,8 @@ class ChatRepository @Inject constructor(
 
     val isFirstLaunch: Flow<Boolean> = settingsDataStore.isFirstLaunch
 
+    val rootSilentScreenshotEnabled: Flow<Boolean> = settingsDataStore.rootSilentScreenshotEnabled
+
     suspend fun saveProvider(config: ApiConfig) {
         settingsDataStore.saveProvider(config)
     }
@@ -64,6 +66,10 @@ class ChatRepository @Inject constructor(
 
     suspend fun setActiveProvider(id: String) {
         settingsDataStore.setActiveProvider(id)
+    }
+
+    suspend fun setRootSilentScreenshotEnabled(enabled: Boolean) {
+        settingsDataStore.setRootSilentScreenshotEnabled(enabled)
     }
 
     data class SendResult(

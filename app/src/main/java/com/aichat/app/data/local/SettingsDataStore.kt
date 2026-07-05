@@ -3,6 +3,7 @@ package com.aichat.app.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,7 @@ class SettingsDataStore @Inject constructor(
 ) {
     private val providersKey = stringPreferencesKey("providers")
     private val activeProviderIdKey = stringPreferencesKey("active_provider_id")
+    private val rootSilentScreenshotKey = booleanPreferencesKey("root_silent_screenshot")
     // Legacy keys — for migration only
     private val legacyEndpointKey = stringPreferencesKey("api_endpoint")
     private val legacyApiKeyKey = stringPreferencesKey("api_key")
@@ -73,6 +75,10 @@ class SettingsDataStore @Inject constructor(
 
     /** True when there are no saved providers */
     val isFirstLaunch: Flow<Boolean> = providers.map { it.isEmpty() }
+
+    val rootSilentScreenshotEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[rootSilentScreenshotKey] ?: false
+    }
 
     /** Save or update a provider. If [config.id] is empty, a new UUID is generated. */
     suspend fun saveProvider(config: ApiConfig) {
@@ -158,6 +164,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setActiveProvider(id: String) {
         context.dataStore.edit { preferences ->
             preferences[activeProviderIdKey] = id
+        }
+    }
+
+    suspend fun setRootSilentScreenshotEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[rootSilentScreenshotKey] = enabled
         }
     }
 }

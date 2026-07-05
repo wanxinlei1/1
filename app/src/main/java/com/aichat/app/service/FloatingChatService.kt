@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 import javax.inject.Inject
 
@@ -88,6 +89,7 @@ class FloatingChatService : Service() {
     private var isExpanded = false
     private var isSending = false
     private var isCapturingScreenshot = false
+    private var rootSilentScreenshotEnabled = false
     private var apiConfig: ApiConfig? = null
     private var providers: List<ApiConfig> = emptyList()
     private var messages: List<ChatMessage> = emptyList()
@@ -308,6 +310,11 @@ class FloatingChatService : Service() {
                 updateTitle()
             }
         }
+        serviceScope.launch {
+            chatRepository.rootSilentScreenshotEnabled.collectLatest { enabled ->
+                rootSilentScreenshotEnabled = enabled
+            }
+        }
     }
 
     private fun updateTitle() {
@@ -445,6 +452,14 @@ class FloatingChatService : Service() {
 
     private fun requestScreenshot() {
         if (isCapturingScreenshot) return
+        if (rootSilentScreenshotEnabled) {
+            requestRootSilentScreenshot()
+            return
+        }
+        requestProjectionScreenshot()
+    }
+
+    private fun requestProjectionScreenshot() {
         val projection = mediaProjection
         if (projection != null) {
             isCapturingScreenshot = true
@@ -462,6 +477,58 @@ class FloatingChatService : Service() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
+    }
+
+    private fun requestRootSilentScreenshot() {
+        isCapturingScreenshot = true
+        screenshotButton.isEnabled = false
+        rootView.visibility = View.INVISIBLE
+        serviceScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { captureRootScreenshot() }
+            }
+            result.fold(
+                onSuccess = { uri ->
+                    pendingScreenshotUri = uri
+                    updateScreenshotPreview()
+                    finishScreenshotCapture("截图已附加")
+                },
+                onFailure = {
+                    rootView.visibility = View.VISIBLE
+                    isCapturingScreenshot = false
+                    screenshotButton.isEnabled = true
+                    Toast.makeText(
+                        this@FloatingChatService,
+                        "Root 静默截图失败，改用系统截图授权",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    requestProjectionScreenshot()
+                }
+            )
+        }
+    }
+
+    private fun captureRootScreenshot(): String {
+        val dir = File(cacheDir, "screenshots").also { it.mkdirs() }
+        val file = File(dir, "root-screenshot-${System.currentTimeMillis()}.png")
+        val command = "screencap -p ${file.absolutePath}"
+        val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+        val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            process.waitFor(5, TimeUnit.SECONDS)
+        } else {
+            process.waitFor()
+            true
+        }
+        if (!finished) {
+            process.destroyForcibly()
+            throw IllegalStateException("su 截图超时")
+        }
+        val exitCode = process.exitValue()
+        if (exitCode != 0 || !file.exists() || file.length() == 0L) {
+            file.delete()
+            throw IllegalStateException("su 截图失败")
+        }
+        return Uri.fromFile(file).toString()
     }
 
     private fun captureScreen(resultCode: Int, data: Intent) {

@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -152,6 +153,12 @@ fun SettingsScreen(
                 }
             }
 
+            RootScreenshotSetting(
+                enabled = uiState.rootSilentScreenshotEnabled,
+                onEnabledChange = viewModel::setRootSilentScreenshotEnabled,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -208,6 +215,47 @@ fun SettingsScreen(
             onCancel = viewModel::cancelEdit,
             isEditingExisting = isEditingExisting
         )
+    }
+}
+
+@Composable
+private fun RootScreenshotSetting(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surface)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Root 静默截图",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "已 root 设备使用 su + screencap，失败时回退到系统授权截图",
+                    fontSize = 12.sp,
+                    color = cs.onSurfaceVariant,
+                    lineHeight = 16.sp
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onEnabledChange
+            )
+        }
     }
 }
 
