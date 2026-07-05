@@ -3,7 +3,10 @@ package com.aichat.app.service
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -49,6 +52,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -67,6 +72,7 @@ class FloatingChatService : Service() {
 
         private const val SCREENSHOT_NOTIFICATION_ID = 42
         private const val SCREENSHOT_CHANNEL_ID = "floating_chat_screenshot"
+        private const val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
     }
 
     @Inject lateinit var chatRepository: ChatRepository
@@ -90,6 +96,7 @@ class FloatingChatService : Service() {
     private var isSending = false
     private var isCapturingScreenshot = false
     private var rootSilentScreenshotEnabled = false
+    private var shizukuSilentScreenshotEnabled = false
     private var apiConfig: ApiConfig? = null
     private var providers: List<ApiConfig> = emptyList()
     private var messages: List<ChatMessage> = emptyList()
@@ -100,6 +107,32 @@ class FloatingChatService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var pendingShizukuCapture = false
+    private var shizukuScreenshotService: IShizukuScreenshotService? = null
+    private val shizukuServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            shizukuScreenshotService = IShizukuScreenshotService.Stub.asInterface(service)
+            if (pendingShizukuCapture) {
+                pendingShizukuCapture = false
+                captureWithShizukuService()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            shizukuScreenshotService = null
+        }
+    }
+    private val shizukuPermissionListener =
+        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE) {
+                val message = if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    "Shizuku 已授权，再次点击截图即可静默截屏"
+                } else {
+                    "Shizuku 授权被拒绝"
+                }
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            }
+        }
 
     override fun onCreate() {
         super.onCreate()
@@ -111,6 +144,7 @@ class FloatingChatService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createFloatingWindow()
         collectConfig()
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -148,6 +182,8 @@ class FloatingChatService : Service() {
         if (::rootView.isInitialized) {
             runCatching { windowManager.removeView(rootView) }
         }
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching { Shizuku.unbindUserService(shizukuUserServiceArgs(), shizukuServiceConnection, true) }
         releaseProjection()
         super.onDestroy()
     }
@@ -315,6 +351,11 @@ class FloatingChatService : Service() {
                 rootSilentScreenshotEnabled = enabled
             }
         }
+        serviceScope.launch {
+            chatRepository.shizukuSilentScreenshotEnabled.collectLatest { enabled ->
+                shizukuSilentScreenshotEnabled = enabled
+            }
+        }
     }
 
     private fun updateTitle() {
@@ -452,6 +493,10 @@ class FloatingChatService : Service() {
 
     private fun requestScreenshot() {
         if (isCapturingScreenshot) return
+        if (shizukuSilentScreenshotEnabled) {
+            requestShizukuSilentScreenshot()
+            return
+        }
         if (rootSilentScreenshotEnabled) {
             requestRootSilentScreenshot()
             return
@@ -477,6 +522,105 @@ class FloatingChatService : Service() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
+    }
+
+    private fun requestShizukuSilentScreenshot() {
+        val permissionReady = runCatching {
+            Shizuku.pingBinder() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+
+        if (!permissionReady) {
+            val isRunning = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+            if (!isRunning) {
+                Toast.makeText(this, "Shizuku 未运行，改用其他截图方式", Toast.LENGTH_SHORT).show()
+                requestFallbackSilentScreenshot()
+                return
+            }
+
+            Toast.makeText(this, "请授权 Shizuku 截图权限", Toast.LENGTH_SHORT).show()
+            runCatching {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            }.onFailure {
+                Toast.makeText(this, "无法请求 Shizuku 权限，改用其他截图方式", Toast.LENGTH_SHORT).show()
+                requestFallbackSilentScreenshot()
+            }
+            return
+        }
+
+        isCapturingScreenshot = true
+        screenshotButton.isEnabled = false
+        rootView.visibility = View.INVISIBLE
+        val service = shizukuScreenshotService
+        if (service == null) {
+            pendingShizukuCapture = true
+            runCatching {
+                Shizuku.bindUserService(shizukuUserServiceArgs(), shizukuServiceConnection)
+            }.onFailure {
+                pendingShizukuCapture = false
+                rootView.visibility = View.VISIBLE
+                isCapturingScreenshot = false
+                screenshotButton.isEnabled = true
+                Toast.makeText(this, "无法连接 Shizuku 服务，改用其他截图方式", Toast.LENGTH_SHORT).show()
+                requestFallbackSilentScreenshot()
+            }
+            return
+        }
+        captureWithShizukuService()
+    }
+
+    private fun shizukuUserServiceArgs(): Shizuku.UserServiceArgs {
+        return Shizuku.UserServiceArgs(ComponentName(this, ShizukuScreenshotService::class.java))
+            .daemon(false)
+            .processNameSuffix("screenshot")
+            .debuggable(false)
+            .version(1)
+    }
+
+    private fun captureWithShizukuService() {
+        serviceScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { captureShizukuScreenshot() }
+            }
+            result.fold(
+                onSuccess = { uri ->
+                    pendingScreenshotUri = uri
+                    updateScreenshotPreview()
+                    finishScreenshotCapture("截图已附加")
+                },
+                onFailure = {
+                    rootView.visibility = View.VISIBLE
+                    isCapturingScreenshot = false
+                    screenshotButton.isEnabled = true
+                    Toast.makeText(
+                        this@FloatingChatService,
+                        "Shizuku 静默截图失败，改用其他截图方式",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    requestFallbackSilentScreenshot()
+                }
+            )
+        }
+    }
+
+    private fun requestFallbackSilentScreenshot() {
+        if (rootSilentScreenshotEnabled) {
+            requestRootSilentScreenshot()
+        } else {
+            requestProjectionScreenshot()
+        }
+    }
+
+    private fun captureShizukuScreenshot(): String {
+        val bytes = shizukuScreenshotService?.takeScreenshot()
+            ?: throw IllegalStateException("Shizuku 服务未连接")
+
+        val dir = File(cacheDir, "screenshots").also { it.mkdirs() }
+        val file = File(dir, "shizuku-screenshot-${System.currentTimeMillis()}.png")
+        FileOutputStream(file).use { output ->
+            output.write(bytes)
+        }
+        return Uri.fromFile(file).toString()
     }
 
     private fun requestRootSilentScreenshot() {

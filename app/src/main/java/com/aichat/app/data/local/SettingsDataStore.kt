@@ -29,6 +29,7 @@ class SettingsDataStore @Inject constructor(
     private val providersKey = stringPreferencesKey("providers")
     private val activeProviderIdKey = stringPreferencesKey("active_provider_id")
     private val rootSilentScreenshotKey = booleanPreferencesKey("root_silent_screenshot")
+    private val shizukuSilentScreenshotKey = booleanPreferencesKey("shizuku_silent_screenshot")
     // Legacy keys — for migration only
     private val legacyEndpointKey = stringPreferencesKey("api_endpoint")
     private val legacyApiKeyKey = stringPreferencesKey("api_key")
@@ -78,6 +79,10 @@ class SettingsDataStore @Inject constructor(
 
     val rootSilentScreenshotEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[rootSilentScreenshotKey] ?: false
+    }
+
+    val shizukuSilentScreenshotEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[shizukuSilentScreenshotKey] ?: false
     }
 
     /** Save or update a provider. If [config.id] is empty, a new UUID is generated. */
@@ -170,6 +175,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setRootSilentScreenshotEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[rootSilentScreenshotKey] = enabled
+        }
+    }
+
+    suspend fun setShizukuSilentScreenshotEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[shizukuSilentScreenshotKey] = enabled
         }
     }
 }

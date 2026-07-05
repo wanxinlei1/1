@@ -153,7 +153,17 @@ fun SettingsScreen(
                 }
             }
 
-            RootScreenshotSetting(
+            SilentScreenshotSetting(
+                title = "Shizuku 静默截图",
+                description = "通过 Shizuku 执行 screencap，无需系统录屏弹窗；需先启动 Shizuku 并授权",
+                enabled = uiState.shizukuSilentScreenshotEnabled,
+                onEnabledChange = viewModel::setShizukuSilentScreenshotEnabled,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+
+            SilentScreenshotSetting(
+                title = "Root 静默截图",
+                description = "已 root 设备使用 su + screencap，失败时回退到系统授权截图",
                 enabled = uiState.rootSilentScreenshotEnabled,
                 onEnabledChange = viewModel::setRootSilentScreenshotEnabled,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -219,7 +229,9 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun RootScreenshotSetting(
+private fun SilentScreenshotSetting(
+    title: String,
+    description: String,
     enabled: Boolean,
     onEnabledChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -238,14 +250,14 @@ private fun RootScreenshotSetting(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Root 静默截图",
+                    title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = cs.onSurface
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "已 root 设备使用 su + screencap，失败时回退到系统授权截图",
+                    description,
                     fontSize = 12.sp,
                     color = cs.onSurfaceVariant,
                     lineHeight = 16.sp

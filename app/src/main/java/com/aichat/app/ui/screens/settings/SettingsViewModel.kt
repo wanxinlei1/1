@@ -37,7 +37,8 @@ data class SettingsUiState(
     val isValidationInProgress: Boolean = false,
     val keyFormatHint: String? = null,
     val endpointFormatHint: String? = null,
-    val rootSilentScreenshotEnabled: Boolean = false
+    val rootSilentScreenshotEnabled: Boolean = false,
+    val shizukuSilentScreenshotEnabled: Boolean = false
 )
 
 @HiltViewModel
@@ -57,12 +58,14 @@ class SettingsViewModel @Inject constructor(
             combine(
                 repository.providers,
                 repository.apiConfig,
-                repository.rootSilentScreenshotEnabled
-            ) { providers, activeConfig, rootSilentScreenshotEnabled ->
+                repository.rootSilentScreenshotEnabled,
+                repository.shizukuSilentScreenshotEnabled
+            ) { providers, activeConfig, rootSilentScreenshotEnabled, shizukuSilentScreenshotEnabled ->
                 _uiState.value = _uiState.value.copy(
                     providers = providers,
                     activeProviderId = activeConfig?.id,
-                    rootSilentScreenshotEnabled = rootSilentScreenshotEnabled
+                    rootSilentScreenshotEnabled = rootSilentScreenshotEnabled,
+                    shizukuSilentScreenshotEnabled = shizukuSilentScreenshotEnabled
                 )
             }.collect { }
         }
@@ -301,6 +304,12 @@ class SettingsViewModel @Inject constructor(
     fun setRootSilentScreenshotEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.setRootSilentScreenshotEnabled(enabled)
+        }
+    }
+
+    fun setShizukuSilentScreenshotEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setShizukuSilentScreenshotEnabled(enabled)
         }
     }
 
